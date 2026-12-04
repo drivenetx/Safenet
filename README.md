@@ -1,107 +1,55 @@
-# Delprof2 — Windows User Profile Deletion & Disk Cleanup CLI Utility
+# SafeNet — Enterprise PKI Middleware, Smart Card & Hardware Token Suite for Windows
 
 
 
-**Delprof2** is a fast, syntax-compatible replacement for Microsoft's legacy `Delprof.exe`, engineered to **cleanly delete inactive or cached Windows user profiles** on both local workstations and remote domain computers. Built for system administrators, Citrix/RDS farm operators, VDI engineers, and school/lab IT teams, it purges bloated profile directories (`C:\Users\*`) alongside their corresponding `ProfileList` registry keys—reclaiming gigabytes of disk space without leaving behind broken temporary profile states.
-
-[Architecture](#profile-cleanup-architecture) • [Command Recipes](#essential-delprof2-command-recipes) • [CLI Flags](#complete-cli-flag-reference) • [Safety & Exclusions](#safety-rules--built-in-exclusions) • [Troubleshooting & FAQ](#troubleshooting--faq)
+**SafeNet (`SafeNet Authentication Client`)** is an enterprise-grade **cryptographic middleware and smart card driver suite** for Windows endpoints and servers. Engineered for Active Directory domains, SSL/TLS VPN authentication, digital document signing, and Windows Smart Card Logon, it enables secure hardware-backed authentication using **Thales / Gemalto SafeNet** USB tokens and smart cards.
 
 ---
 
-### Profile Cleanup Architecture
+### Core Components & Cryptographic Interfaces
 
-Unlike manually deleting folders under `C:\Users` (which corrupts Windows logon and triggers *"We can't sign into your account"* temporary profiles), Delprof2 invokes native Windows Profile Management APIs and cleans up orphaned registry state:
-
-```text
-[ Admin Workstation / Scheduled Task ]             [ Target Local or Remote Windows Host ]
-  Delprof2.exe (Elevated Admin)                      WMI / Remote Registry / SMB (TCP 445)
-       │                                                         │
-       ├── 1. Enumerates Profiles in Registry ──────────────────►│ HKLM\...\ProfileList\<SID>
-       ├── 2. Evaluates Age (`/d`), Wildcards (`/id`, `/ed`) ───┤
-       ├── 3. Skips Active Sessions & System Accounts ──────────►│ Default, Public, NetworkService
-       ├── 4. Deletes Profile Folder & Junction Points ─────────►│ C:\Users\<Username> (AppData, etc.)
-       └── 5. Removes ProfileList SID & ProfileGuid Entries ────►│ Clean Registry (No Temp Profiles)
-```
+| Layer / Module | File / Provider | Enterprise Function |
+| :--- | :--- | :--- |
+| **PKCS#11 Engine** | `eTPKCS11.dll` (`System32` / `SysWOW64`) | Cross-platform cryptographic interface for OpenSSL, SSH clients, Firefox, Java, and VPNs. |
+| **Windows CNG / KSP** | `SafeNet Key Storage Provider` | Native Windows 10/11 cryptographic provider for Smart Card Logon, RDP, and BitLocker. |
+| **Smart Card Minidriver** | `etoken.dll` / `idprime.dll` | Plug-and-Play kernel/LSA minidriver compatible with Windows Credential Guard. |
+| **Background Service** | `SACSrv.exe` (`SafeNet Authentication Service`) | Monitors USB/NFC reader insertion events, token state, and certificate propagation. |
+| **Tray Management UI** | `SACMonitor.exe` | User-facing token manager for PIN changes, PUK unlocks, and X.509 certificate inspection. |
 
 ---
 
-### Essential Delprof2 Command Recipes
+### Supported SafeNet Authenticators
 
-Run `Delprof2.exe` from an elevated **Administrator** Command Prompt, PowerShell console, or Windows Task Scheduler:
+* **USB Cryptographic Tokens:** `eToken 5110`, `eToken 5110 CC`, `eToken 5110+ FIPS 140-2/3`, `eToken 5300` (USB-A / USB-C / Micro).
+* **Contact & Contactless Smart Cards:** `SafeNet IDPrime MD 830 / 840 / 930 / 940`, `IDPrime 3940 FIDO`, and `eToken 4100`.
+* **Supported Key Algorithms:** Hardware-isolated `RSA 2048/4096`, `ECDSA P-256/P-384/P-521`, `SHA-256/512`, and Post-Quantum Cryptography (PQC) firmware profiles.
 
-**1. Dry-Run Simulation: Preview which profiles would be deleted without deleting anything (`/l`)**
+---
+
+### Unattended Enterprise Deployment (Intune / SCCM / GPO)
+
 ```cmd
-Delprof2.exe /l /d:30
-```
+:: Silent 64-bit installation with verbose logging and suppressed reboot
+msiexec.exe /i "SafeNetAuthenticationClient-x64.msi" /qn /norestart /L*v "%ProgramData%\SafeNet_Setup.log"
 
-**2. Silently delete all inactive user profiles older than 60 days on the local PC (`/u` + `/d`)**
-```cmd
-Delprof2.exe /u /d:60
-```
+:: Silent deployment without auto-launching the system tray monitor
+msiexec.exe /i "SafeNetAuthenticationClient-x64.msi" /qn /norestart SACMONITORAUTOSTART=0
 
-**3. Clean up stale profiles on a remote RDS / Terminal Server (`\\RDS-HOST-01`)**
-```cmd
-Delprof2.exe /c:\\RDS-HOST-01 /u /d:14
-```
-
-**4. Delete only specific student/lab accounts matching a wildcard while keeping admin profiles**
-```cmd
-Delprof2.exe /u /id:student* /ed:admin* /ed:it-support
-```
-
-**5. Force deletion of profiles even if files are locked or in use (`/i` — ignore errors)**
-```cmd
-Delprof2.exe /u /i /d:30
+:: Silent repair of Smart Card Minidriver & PKCS#11 registrations
+msiexec.exe /fa "SafeNetAuthenticationClient-x64.msi" /qn /norestart
 ```
 
 ---
 
-### Complete CLI Flag Reference
+### Quick Diagnostics & Common Fixes
 
-```text
-Syntax: Delprof2.exe [/c:\\computer] [/l] [/u] [/q] [/i] [/p] [/r] [/d:<days>] [/ntuserini] [/ed:<pattern>] [/id:<pattern>]
-```
-
-| Flag | Description |
-| :--- | :--- |
-| **`/l`** | **List only (Dry Run):** Displays profiles eligible for deletion without modifying disk or registry. |
-| **`/u`** | **Unattended mode:** Suppresses the confirmation prompt (`Delete inactive profiles? [Y/N]`) for scripts. |
-| **`/q`** | **Quiet mode:** Suppresses all console output during execution. |
-| **`/i`** | **Ignore errors:** Continues deleting remaining files/profiles if a locked file is encountered. |
-| **`/p`** | **Prompt for each profile:** Asks for individual `Y/N` confirmation before removing each user account. |
-| **`/c:\\computer`** | Target a remote computer over the network (`Remote Registry` service & `ADMIN$` required). |
-| **`/d:<days>`** | Delete only profiles inactive for more than `<days>` days (based on `NTUSER.DAT` / profile timestamps). |
-| **`/ntuserini`** | Determine profile age using `NTUSER.INI` timestamp instead of `NTUSER.DAT` (useful on Windows 10/11). |
-| **`/id:<pattern>`** | **Include** only profile names matching wildcard pattern (e.g., `/id:temp*`; repeatable). |
-| **`/ed:<pattern>`** | **Exclude** profile names matching wildcard pattern (e.g., `/ed:adm*`; repeatable). |
-| **`/r`** | Delete roaming profile cache copies only. |
+* **Fix `"No smart card readers found"`:** Start the native Windows Smart Card service and restart the SafeNet service:
+  ```cmd
+  sc config SCardSvr start= auto && net start SCardSvr && net stop SACSrv && net start SACSrv
+  ```
+* **Enable PIN Caching for Single Sign-On (SSO):** Configure `HKLM\SOFTWARE\SafeNet\Authentication\SAC\General` to manage PIN cache timeouts across RDP and VPN sessions.
+* **Verify Token Status via CLI:** Inspect connected readers and certificates using native Windows `certutil -scinfo`.
 
 ---
 
-### Safety Rules & Built-In Exclusions
-
-Delprof2 automatically protects critical system and active profiles from accidental removal:
-* **Protected System Profiles:** Never deletes `Default`, `Public`, `All Users`, `LocalService`, `NetworkService`, or `systemprofile`.
-* **Currently Logged-On Users:** Automatically skips any profile currently loaded in memory (active console or disconnected RDP session) unless logged off first.
-* **Accurate Age Detection on Windows 10/11:** Because Windows 10/11 cumulative updates and search indexers frequently touch `NTUSER.DAT`, combine `/d:<days>` with **`/ntuserini`** (or Windows Group Policy *"Delete user profiles older than a specified number of days"*) for reliable inactivity tracking.
-
----
-
-### Troubleshooting & FAQ
-
-**Why does Delprof2 report `Error: Access is denied` or fail to delete deep `AppData` folders?**
-1. Ensure `Delprof2.exe` is executed from an elevated **Run as Administrator** shell.
-2. Some UWP/Store app folders inside `AppData\Local\Packages` hold NTFS locks or active background tasks—pass the **`/i`** flag to ignore non-critical locked files and purge the remaining profile structure cleanly.
-
-**What services are required to run Delprof2 remotely (`/c:\\RemotePC`)?**
-The target workstation or server must have the **Remote Registry (`RemoteRegistry`)** service running (or set to Manual/Trigger Start) and **File and Printer Sharing (`TCP 445` / `ADMIN$`)** accessible.
-
-**How do I automate weekly profile cleanup on shared lab PCs or Citrix/RDS servers?**
-Create a **Windows Scheduled Task** running as `NT AUTHORITY\SYSTEM` with the action:
-```cmd
-C:\Tools\Delprof2.exe /u /i /ntuserini /d:30 /ed:Administrator /ed:svc_*
-```
-
----
-
-> **Search Keywords & Related Topics:** `Delprof2` • `Delprof2.exe` • `Delete Inactive User Profiles Windows` • `Clean C:\Users Profiles CLI` • `Windows Server RDS Profile Cleanup` • `VDI Citrix User Profile Deletion` • `Helge Klein Delprof2` • `ProfileList Registry Cleanup` • `Remove Stale Domain Profiles` • `Windows 10 11 Profile Cleanup Tool` • `Sysadmin Disk Space Cleanup`
+> **Search Keywords:** `SafeNet` • `SafeNet Authentication Client` • `SafeNet eToken 5110 Driver` • `SafeNet eToken 5300` • `eTPKCS11.dll` • `Thales SafeNet Windows 11` • `Smart Card Minidriver` • `PKI USB Token Middleware` • `Windows Smart Card Logon` • `Silent MSI SafeNet`
